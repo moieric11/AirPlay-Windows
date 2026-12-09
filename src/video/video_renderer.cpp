@@ -589,6 +589,12 @@ void VideoRenderer::record_payload_bytes(std::size_t n) {
 
 void VideoRenderer::set_active_device(DeviceInfo info) {
     std::lock_guard<std::mutex> lock(device_mtx_);
+#ifdef _WIN32
+    if (info.kind == "Mirror" &&
+        (!has_device_ || device_.kind != "Mirror" || device_.session_id != info.session_id)) {
+        mirror_started_.store(true);
+    }
+#endif
     device_     = std::move(info);
     has_device_ = true;
 }
@@ -1278,6 +1284,12 @@ void VideoRenderer::run(const std::string& title, bool start_hidden) {
         const auto previous_language = ap::i18n::current_language;
         ap::i18n::set_language(preferences.language);
         const bool language_changed = previous_language != ap::i18n::current_language;
+#ifdef _WIN32
+        if (mirror_started_.exchange(false) &&
+            (SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
+            reveal_window();
+        }
+#endif
         if (show_requested_.exchange(false)) {
             reveal_window();
 #if defined(_WIN32)

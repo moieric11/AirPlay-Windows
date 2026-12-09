@@ -201,6 +201,9 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> show_requested_{false};
+#ifdef _WIN32
+    std::atomic<bool> mirror_started_{false};
+#endif
     std::atomic<bool> closed_{false};
     std::thread       thread_;
 
