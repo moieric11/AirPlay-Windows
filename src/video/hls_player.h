@@ -30,6 +30,7 @@ public:
     HlsPlayer& operator=(const HlsPlayer&) = delete;
 
     bool start(const std::string& url, VideoRenderer* renderer);
+    bool is_running() const;
     void set_rate(double rate);
     void seek(double position_seconds);
     void set_end_callback(std::function<void()> callback);

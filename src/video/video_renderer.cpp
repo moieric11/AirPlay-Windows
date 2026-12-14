@@ -2,6 +2,7 @@
 #include "platform/desktop_controls.h"
 #include "video/video_recorder.h"
 #include "video/gpu_video.h"
+#include "video/hls_player.h"
 #include "video/face_swap.h"
 #include "video/face_swap_settings_ui.h"
 #include "video/live_preview_window.h"
@@ -1687,7 +1688,11 @@ void VideoRenderer::run(const std::string& title, bool start_hidden) {
             video_tex && active_dev.kind != "Audio" && (video_fresh || has_active_dev || !playing_now);
 
 #ifdef _WIN32
-        const bool keep_display_on = show_video && (has_active_dev || video_fresh);
+        // An HLS session can stay connected after its player reaches EOF.
+        const bool video_active = active_dev.kind == "HLS"
+            ? hls_player_ && hls_player_->is_running()
+            : has_active_dev || video_fresh;
+        const bool keep_display_on = show_video && video_active;
         if (keep_display_on != keeping_display_on) {
             if (keep_display_on) SDL_DisableScreenSaver();
             else SDL_EnableScreenSaver();

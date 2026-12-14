@@ -278,10 +278,14 @@ int main(int argc, char** argv) {
     }
     LOG_INFO << "pk(Ed25519)=" << ctx.public_key.size() << " bytes";
 
+    ap::video::HlsPlayer hls_player;
+    if (hls_playback) ctx.hls_player = &hls_player;
+
     // Start the SDL2 renderer window upfront. Streams will push decoded
     // frames once an iPhone connects.
     ap::video::VideoRenderer renderer;
     renderer.set_live_settings(&live_settings);
+    renderer.set_hls_player(ctx.hls_player);
     if (!renderer.start("AirPlay-Windows", start_hidden)) {
         LOG_WARN << "VideoRenderer could not start — running headless";
     }
@@ -293,9 +297,6 @@ int main(int argc, char** argv) {
             ? local_ipv6 : local_ip;
     renderer.set_idle_info(ctx.name, display_ip);
     ctx.renderer = &renderer;
-
-    ap::video::HlsPlayer hls_player;
-    if (hls_playback) ctx.hls_player = &hls_player;
 
     ap::airplay::Server server;
     if (!server.start(ctx, 7000)) {

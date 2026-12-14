@@ -321,8 +321,9 @@ int main() {
     const int paused = frames.load();
     std::this_thread::sleep_for(200ms);
     require(frames.load() == paused && !ended, "pause freezes playback");
+    require(player.is_running(), "paused playback still has a running player");
     player.set_rate(1.0);
-    wait_for([&] { return ended.load(); });
+    wait_for([&] { return ended.load() && !player.is_running(); });
     require(frames.load() == 20, "all video frames including delayed decoder output");
     require(std::chrono::steady_clock::now() - began >= 2100ms, "real-time pacing and audio drain");
     player.stop();
