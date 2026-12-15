@@ -467,7 +467,7 @@ Response setup_airplay2_path(ClientSession& session, const Request& req) {
         if (has_mirror && dev.kind != "HLS") dev.kind = "Mirror";
         else if (has_audio && dev.kind != "HLS" && dev.kind != "Mirror")
             dev.kind = "Audio";
-        session.renderer->set_active_device(std::move(dev));
+        session.renderer->set_active_device(std::move(dev), has_mirror);
     }
 
     r.body = response.serialize();

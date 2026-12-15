@@ -587,11 +587,16 @@ void VideoRenderer::record_payload_bytes(std::size_t n) {
     }
 }
 
-void VideoRenderer::set_active_device(DeviceInfo info) {
+void VideoRenderer::set_active_device(DeviceInfo info, [[maybe_unused]] bool mirror_stream_configured) {
     std::lock_guard<std::mutex> lock(device_mtx_);
 #ifdef _WIN32
-    if (info.kind == "Mirror" &&
-        (!has_device_ || device_.kind != "Mirror" || device_.session_id != info.session_id)) {
+    if (!has_device_ || device_.session_id != info.session_id) {
+        mirror_started_for_device_ = false;
+        mirror_started_.store(false);
+    }
+    // A reconnect can inherit the previous device's kind during session SETUP.
+    if (mirror_stream_configured && info.kind == "Mirror" && !mirror_started_for_device_) {
+        mirror_started_for_device_ = true;
         mirror_started_.store(true);
     }
 #endif
@@ -601,6 +606,9 @@ void VideoRenderer::set_active_device(DeviceInfo info) {
 
 void VideoRenderer::clear_active_device() {
     std::lock_guard<std::mutex> lock(device_mtx_);
+#ifdef _WIN32
+    mirror_started_.store(false);
+#endif
     has_device_ = false;
     device_     = {};
 }
@@ -609,6 +617,9 @@ bool VideoRenderer::clear_session_if_active(const std::string& session_id) {
     std::lock_guard<std::mutex> lock(device_mtx_);
     if (!has_device_ || device_.session_id != session_id) return false;
     clear_session();
+#ifdef _WIN32
+    mirror_started_.store(false);
+#endif
     has_device_ = false;
     device_ = {};
     LOG_INFO << "Connection ended: cleared active session=" << session_id;
@@ -1287,6 +1298,7 @@ void VideoRenderer::run(const std::string& title, bool start_hidden) {
 #ifdef _WIN32
         if (mirror_started_.exchange(false) &&
             (SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
+            LOG_INFO << "Restoring receiver window for screen mirroring";
             reveal_window();
         }
 #endif
