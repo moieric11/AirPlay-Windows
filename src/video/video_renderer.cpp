@@ -2,6 +2,7 @@
 #include "platform/desktop_controls.h"
 #include "video/video_recorder.h"
 #include "video/gpu_video.h"
+#include "video/hls_player.h"
 #include "video/face_swap.h"
 #include "video/face_swap_settings_ui.h"
 #include "video/live_preview_window.h"
@@ -737,6 +738,10 @@ void VideoRenderer::push_frame_nv12(const uint8_t* y,  int y_stride,
 void VideoRenderer::run(const std::string& title, bool start_hidden) {
     ap::platform::DesktopControls desktop;
     bool tray_available = false;
+#ifdef _WIN32
+    // The receiver window stays open even when no sender is connected.
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         LOG_ERROR << "SDL_Init failed: " << SDL_GetError();
         running_ = false;
@@ -1266,6 +1271,9 @@ void VideoRenderer::run(const std::string& title, bool start_hidden) {
         else reveal_window();
     }
     ap::platform::FirewallMonitor firewall_monitor;
+#ifdef _WIN32
+    bool keeping_display_on = false;
+#endif
     while (running_.load()) {
         const auto python_preparation=python_setup.status();
         if(python_setup_pending && !python_preparation.active) {
@@ -1678,6 +1686,19 @@ void VideoRenderer::run(const std::string& title, bool start_hidden) {
             static_cast<uint32_t>(std::min<uint64_t>(media_elapsed, media_total)), media_total);
         const bool show_video =
             video_tex && active_dev.kind != "Audio" && (video_fresh || has_active_dev || !playing_now);
+
+#ifdef _WIN32
+        // An HLS session can stay connected after its player reaches EOF.
+        const bool video_active = active_dev.kind == "HLS"
+            ? hls_player_ && hls_player_->is_running()
+            : has_active_dev || video_fresh;
+        const bool keep_display_on = show_video && video_active;
+        if (keep_display_on != keeping_display_on) {
+            if (keep_display_on) SDL_DisableScreenSaver();
+            else SDL_EnableScreenSaver();
+            keeping_display_on = keep_display_on;
+        }
+#endif
 
         int win_w = 0, win_h = 0;
         SDL_GetRendererOutputSize(renderer, &win_w, &win_h);

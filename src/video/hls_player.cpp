@@ -55,6 +55,10 @@ bool HlsPlayer::start(const std::string& url, VideoRenderer* renderer) {
     return true;
 }
 
+bool HlsPlayer::is_running() const {
+    return impl_->running.load();
+}
+
 void HlsPlayer::set_rate(double rate) {
     impl_->rate.store(rate);
 }

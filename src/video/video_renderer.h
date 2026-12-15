@@ -21,6 +21,7 @@ namespace ap::airplay { struct LiveSettings; }
 
 namespace ap::video {
 
+class HlsPlayer;
 class VideoRecorder;
 
 // RAII handle around an FFmpeg refcounted AVFrame so the
@@ -67,6 +68,9 @@ public:
 
     // Process window activation on its owning render thread.
     void request_show() { show_requested_.store(true); }
+
+    // Set before starting the renderer. The player must outlive the renderer.
+    void set_hls_player(const HlsPlayer* player) { hls_player_ = player; }
 
     // Producer entry point. Copies each YUV plane into internal buffers
     // (skipping AVFrame padding via per-plane strides). Thread-safe.
@@ -306,6 +310,7 @@ private:
     // runs), but the underlying fields are atomic so the RTSP
     // server thread reads cleanly from /info handlers.
     ap::airplay::LiveSettings* live_settings_ = nullptr;
+    const HlsPlayer* hls_player_ = nullptr;
 
     // Set from main(); invoked from the render thread on toolbar
     // "Disconnect" click. Empty by default so missing wiring is

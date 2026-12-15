@@ -97,6 +97,7 @@ gboolean HlsPlayer::Impl::on_bus_message(GstBus*, GstMessage* msg, gpointer user
                       << " (" << (dbg ? dbg : "") << ')';
             if (err) g_error_free(err);
             if (dbg) g_free(dbg);
+            self->running.store(false);
             if (self->loop) g_main_loop_quit(self->loop);
             break;
         }
@@ -192,6 +193,10 @@ bool HlsPlayer::start(const std::string& url, VideoRenderer* renderer) {
     impl_->loop = g_main_loop_new(nullptr, FALSE);
     impl_->loop_thread = std::thread([this] { g_main_loop_run(impl_->loop); });
     return true;
+}
+
+bool HlsPlayer::is_running() const {
+    return impl_->running.load();
 }
 
 void HlsPlayer::set_rate(double rate) {
