@@ -3,7 +3,7 @@
 Native AirPlay receiver for Windows with screen mirroring, RAOP audio, MP4
 recording and optional live FaceSwap. Based on [UxPlay](https://github.com/FDH2/UxPlay).
 
-**[Download v0.5.0 for Windows x64](https://github.com/moieric11/AirPlay-Windows/releases/tag/v0.5.0)** · [Release notes](docs/releases/v0.5.0.md)
+**[Download v0.5.1 for Windows x64](https://github.com/moieric11/AirPlay-Windows/releases/tag/v0.5.1)** · [Release notes](docs/releases/v0.5.1.md)
 
 ![FaceSwap settings showing engine controls, the floating-preview button and model management](docs/images/interface-preview.png)
 
