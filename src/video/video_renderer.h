@@ -172,7 +172,7 @@ public:
         std::string name;        // "iPhone de Eric" — from SETUP plist
         std::string model;       // "iPhone15,3" — from SETUP plist
     };
-    void set_active_device(DeviceInfo info);
+    void set_active_device(DeviceInfo info, bool mirror_stream_configured = false);
     void clear_active_device();
     // Atomically clear only this session, leaving a newer connection intact.
     bool clear_session_if_active(const std::string& session_id);
@@ -205,6 +205,9 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> show_requested_{false};
+#ifdef _WIN32
+    std::atomic<bool> mirror_started_{false};
+#endif
     std::atomic<bool> closed_{false};
     std::thread       thread_;
 
@@ -281,6 +284,9 @@ private:
     mutable std::mutex         device_mtx_;
     DeviceInfo                 device_;
     bool                       has_device_{false};
+#ifdef _WIN32
+    bool                       mirror_started_for_device_{false};
+#endif
 
     // Live stats sampled in push_frame so the status bar can report
     // the actual stream rate (not just the renderer's wall-clock fps).
