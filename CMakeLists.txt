@@ -65,28 +65,29 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 set(FFMPEG_TARGETS "")
 if(PkgConfig_FOUND)
     pkg_check_modules(AVCODEC  IMPORTED_TARGET libavcodec)
+    pkg_check_modules(AVFILTER IMPORTED_TARGET libavfilter)
     pkg_check_modules(AVFORMAT IMPORTED_TARGET libavformat)
     pkg_check_modules(AVUTIL   IMPORTED_TARGET libavutil)
     pkg_check_modules(SWSCALE  IMPORTED_TARGET libswscale)
-    if(AVCODEC_FOUND AND AVFORMAT_FOUND AND AVUTIL_FOUND AND SWSCALE_FOUND)
-        set(FFMPEG_TARGETS PkgConfig::AVCODEC PkgConfig::AVFORMAT
+    if(AVCODEC_FOUND AND AVFILTER_FOUND AND AVFORMAT_FOUND AND AVUTIL_FOUND AND SWSCALE_FOUND)
+        set(FFMPEG_TARGETS PkgConfig::AVCODEC PkgConfig::AVFILTER PkgConfig::AVFORMAT
                            PkgConfig::AVUTIL PkgConfig::SWSCALE)
     endif()
 endif()
 if(NOT FFMPEG_TARGETS)
     # vcpkg path (Windows): use its FindFFMPEG module.
     find_package(FFMPEG QUIET)
-    if(FFMPEG_FOUND)
+    if(FFMPEG_FOUND AND FFMPEG_libavfilter_FOUND)
         set(FFMPEG_TARGETS ${FFMPEG_LIBRARIES})
         set(FFMPEG_INCLUDE_DIRS_OK "${FFMPEG_INCLUDE_DIRS}")
     endif()
 endif()
 if(NOT FFMPEG_TARGETS)
     message(FATAL_ERROR
-        "FFmpeg (libavcodec + libavutil + libswscale) not found.\n"
+        "FFmpeg (libavcodec + libavfilter + libavformat + libavutil + libswscale) not found.\n"
         "  Windows: vcpkg.json already declares the dependency — rerun cmake "
         "with the vcpkg toolchain.\n"
-        "  Linux:   apt install libavcodec-dev libswscale-dev")
+        "  Linux:   apt install libavcodec-dev libavfilter-dev libavformat-dev libswscale-dev")
 endif()
 
 # ---- SDL2 (required for the video renderer window) ----------------------------

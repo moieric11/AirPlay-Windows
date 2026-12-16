@@ -5,13 +5,18 @@
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/opt.h>
 #include <libswscale/swscale.h>
 }
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <mutex>
@@ -27,6 +32,91 @@ extern "C" {
 // USE_GSTREAMER_HLS=ON at CMake time.
 
 namespace ap::video {
+namespace {
+
+// FFmpeg's atempo filter changes the PCM duration while preserving pitch.
+class AudioTempo {
+public:
+    ~AudioTempo() { reset(); }
+
+    void reset() {
+        avfilter_graph_free(&graph_);
+        source_ = sink_ = nullptr;
+        next_pts_ = 0;
+    }
+
+    bool configure(int sample_rate, int channels, double rate) {
+        reset();
+        graph_ = avfilter_graph_alloc();
+        if (!graph_) return false;
+        AVChannelLayout layout{};
+        av_channel_layout_default(&layout, channels);
+        char layout_name[128]{};
+        av_channel_layout_describe(&layout, layout_name, sizeof(layout_name));
+        av_channel_layout_uninit(&layout);
+        char source_args[256]{};
+        std::snprintf(source_args, sizeof(source_args),
+                      "time_base=1/%d:sample_rate=%d:sample_fmt=s16:channel_layout=%s",
+                      sample_rate, sample_rate, layout_name);
+        const AVFilter* algorithm = avfilter_get_by_name("atempo");
+        AVFilterContext* tempo = algorithm ? avfilter_graph_alloc_filter(graph_, algorithm, "tempo") : nullptr;
+        if (!tempo || av_opt_set_double(tempo, "tempo", rate, AV_OPT_SEARCH_CHILDREN) < 0 ||
+            avfilter_init_str(tempo, nullptr) < 0 ||
+            avfilter_graph_create_filter(&source_, avfilter_get_by_name("abuffer"), "input", source_args, nullptr, graph_) < 0 ||
+            avfilter_graph_create_filter(&sink_, avfilter_get_by_name("abuffersink"), "output", nullptr, nullptr, graph_) < 0 ||
+            avfilter_link(source_, 0, tempo, 0) < 0 || avfilter_link(tempo, 0, sink_, 0) < 0 ||
+            avfilter_graph_config(graph_, nullptr) < 0) {
+            reset();
+            return false;
+        }
+        return true;
+    }
+
+    bool push(const int16_t* samples, int sample_rate, int channels, int frames,
+              ap::audio::SdlAudioOutput& audio) {
+        if (!source_) return false;
+        AVFrame* pcm = av_frame_alloc();
+        if (!pcm) return false;
+        pcm->format = AV_SAMPLE_FMT_S16;
+        pcm->sample_rate = sample_rate;
+        pcm->nb_samples = frames;
+        pcm->pts = next_pts_;
+        av_channel_layout_default(&pcm->ch_layout, channels);
+        int rc = av_frame_get_buffer(pcm, 0);
+        if (rc >= 0) {
+            std::memcpy(pcm->data[0], samples, static_cast<size_t>(frames) * channels * sizeof(int16_t));
+            rc = av_buffersrc_add_frame_flags(source_, pcm, 0);
+            if (rc >= 0) next_pts_ += frames;
+        }
+        av_frame_free(&pcm);
+        return rc >= 0 && drain(audio);
+    }
+
+    void finish(ap::audio::SdlAudioOutput& audio) {
+        if (source_ && av_buffersrc_add_frame_flags(source_, nullptr, 0) >= 0) drain(audio);
+    }
+
+private:
+    bool drain(ap::audio::SdlAudioOutput& audio) {
+        AVFrame* frame = av_frame_alloc();
+        if (!frame) return false;
+        int rc = 0;
+        while ((rc = av_buffersink_get_frame(sink_, frame)) >= 0) {
+            audio.push(reinterpret_cast<const int16_t*>(frame->data[0]),
+                       frame->nb_samples * frame->ch_layout.nb_channels);
+            av_frame_unref(frame);
+        }
+        av_frame_free(&frame);
+        return rc == AVERROR(EAGAIN) || rc == AVERROR_EOF;
+    }
+
+    AVFilterGraph* graph_ = nullptr;
+    AVFilterContext* source_ = nullptr;
+    AVFilterContext* sink_ = nullptr;
+    int64_t next_pts_ = 0;
+};
+
+} // namespace
 
 struct HlsPlayer::Impl {
     std::atomic<bool> running{false};
@@ -60,7 +150,7 @@ bool HlsPlayer::is_running() const {
 }
 
 void HlsPlayer::set_rate(double rate) {
-    impl_->rate.store(rate);
+    if (std::isfinite(rate)) impl_->rate.store(rate > 0.0 ? std::clamp(rate, 0.5, 100.0) : 0.0);
 }
 
 void HlsPlayer::seek(double position_seconds) {
@@ -185,11 +275,27 @@ void HlsPlayer::Impl::run(std::string url) {
     }
     ap::audio::SdlAudioOutput audio;
     int audio_rate = 0, audio_channels = 0;
+    AudioTempo audio_tempo;
+    double audio_tempo_rate = 1.0;
+    bool audio_tempo_ready = false;
     bool anchored = false;
     double media_anchor = 0.0;
+    double clock_rate = 1.0;
     auto wall_anchor = std::chrono::steady_clock::now();
-    // Pace decoded timestamps against a monotonic clock. Pause moves the
-    // anchor so resuming never races through all the buffered video.
+    // Keep the media clock continuous across pause and rate changes.
+    auto playback_position = [&] {
+        const auto now = std::chrono::steady_clock::now();
+        const double elapsed = std::chrono::duration<double>(now - wall_anchor).count();
+        const double position = media_anchor + elapsed * clock_rate;
+        const double requested_rate = rate.load();
+        if (requested_rate != clock_rate) {
+            media_anchor = position;
+            wall_anchor = now;
+            clock_rate = requested_rate;
+            audio.pause(clock_rate == 0.0);
+        }
+        return position;
+    };
     auto wait_until = [&](double pts) {
         if (!anchored) {
             anchored = true;
@@ -197,16 +303,8 @@ void HlsPlayer::Impl::run(std::string url) {
             wall_anchor = std::chrono::steady_clock::now();
         }
         while (running.load() && pending_seek.load() < 0.0) {
-            const auto before = std::chrono::steady_clock::now();
-            if (rate.load() <= 0.0) {
-                audio.pause(true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                wall_anchor += std::chrono::steady_clock::now() - before;
-                continue;
-            }
-            audio.pause(false);
-            const double elapsed = std::chrono::duration<double>(before - wall_anchor).count();
-            if (pts - media_anchor <= elapsed) return true;
+            const double position = playback_position();
+            if (clock_rate > 0.0 && pts <= position) return true;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         return false;
@@ -246,6 +344,10 @@ void HlsPlayer::Impl::run(std::string url) {
                 if (channels > 0 && frm->sample_rate > 0) {
                     if (audio_rate != frm->sample_rate || audio_channels != channels) {
                         audio.stop();
+                        audio_rate = audio_channels = 0;
+                        audio_tempo.reset();
+                        audio_tempo_rate = 1.0;
+                        audio_tempo_ready = false;
                         if (audio.start(frm->sample_rate, channels)) {
                             audio_rate = frm->sample_rate;
                             audio_channels = channels;
@@ -274,7 +376,26 @@ void HlsPlayer::Impl::run(std::string url) {
                                 std::clamp(value * 32768.0, -32768.0, 32767.0));
                         }
                     }
-                    audio.push(pcm.data(), static_cast<int>(pcm.size()));
+                    if (audio_rate > 0 && clock_rate != audio_tempo_rate) {
+                        audio.clear();
+                        audio_tempo_rate = clock_rate;
+                        audio_tempo_ready = false;
+                        if (clock_rate == 1.0) {
+                            audio_tempo.reset();
+                        } else {
+                            audio_tempo_ready = audio_tempo.configure(audio_rate, audio_channels, clock_rate);
+                            if (audio_tempo_ready) LOG_INFO << "HLS audio tempo=" << clock_rate;
+                            else LOG_ERROR << "HLS audio: could not configure tempo " << clock_rate;
+                        }
+                    }
+                    if (audio_tempo_rate == 1.0) {
+                        audio.push(pcm.data(), static_cast<int>(pcm.size()));
+                    } else if (audio_tempo_ready &&
+                               !audio_tempo.push(pcm.data(), audio_rate, channels, frm->nb_samples, audio)) {
+                        LOG_WARN << "HLS audio: tempo filter rejected samples";
+                        audio_tempo.reset();
+                        audio_tempo_ready = false;
+                    }
                 }
             }
             av_frame_unref(frm);
@@ -291,6 +412,9 @@ void HlsPlayer::Impl::run(std::string url) {
                 avcodec_flush_buffers(dec);
                 if (audio_dec) avcodec_flush_buffers(audio_dec);
                 audio.clear();
+                audio_tempo.reset();
+                audio_tempo_rate = 1.0;
+                audio_tempo_ready = false;
                 anchored = false;
                 LOG_INFO << "HlsPlayer seek position=" << seek_to << 's';
             } else {
@@ -301,15 +425,13 @@ void HlsPlayer::Impl::run(std::string url) {
             }
         }
         while (running.load() && rate.load() <= 0.0) {
-            audio.pause(true);
-            const auto before = std::chrono::steady_clock::now();
+            playback_position();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            wall_anchor += std::chrono::steady_clock::now() - before;
             if (pending_seek.load() >= 0.0) break;
         }
         if (!running.load()) break;
         if (pending_seek.load() >= 0.0) continue;
-        audio.pause(false);
+        playback_position();
 
         const int read_rc = av_read_frame(fmt, pkt);
         if (read_rc == AVERROR_EOF) {
@@ -343,6 +465,7 @@ void HlsPlayer::Impl::run(std::string url) {
         receive_frames(decoder, index);
     }
 
+    if (eof && running.load()) audio_tempo.finish(audio);
     while (eof && running.load() && audio.queued_bytes() > 0) {
         if (!wait_until(media_anchor)) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
