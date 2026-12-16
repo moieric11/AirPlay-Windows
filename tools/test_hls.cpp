@@ -339,6 +339,42 @@ int main() {
     player.start("test-hls-fixture.avi", &renderer);
     wait_for([&] { return ended.load(); });
     player.stop();
+    std::chrono::steady_clock::duration real_time{};
+    for (double rate : {1.0, 1.5, 2.0}) {
+        frames = 0;
+        ended = false;
+        require(player.start("test-hls-fixture.avi", &renderer), "player start for rate measurement");
+        wait_for([] { return frames.load() >= 1; });
+        const auto started = std::chrono::steady_clock::now();
+        player.set_rate(rate);
+        wait_for([] { return frames.load() >= 20; });
+        const auto video_elapsed = std::chrono::steady_clock::now() - started;
+        wait_for([&] { return ended.load() && !player.is_running(); });
+        const auto total_elapsed = std::chrono::steady_clock::now() - started;
+        player.stop();
+        if (rate == 1.0) real_time = video_elapsed;
+        else {
+            const auto expected = real_time / rate;
+            require(video_elapsed >= expected - 150ms && video_elapsed <= expected + 180ms,
+                    "requested rate changes decoded video cadence");
+            require(total_elapsed - video_elapsed < 400ms, "audio drains promptly at the requested rate");
+        }
+        std::cout << "Rate " << rate << "x: "
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(video_elapsed).count()
+                  << " ms from first to last video frame\n";
+    }
+    frames = 0;
+    require(player.start("test-hls-fixture.avi", &renderer), "player start for rate switch");
+    wait_for([] { return frames.load() >= 1; });
+    player.set_rate(2.0);
+    wait_for([] { return frames.load() >= 7; });
+    const auto normal_rate_start = std::chrono::steady_clock::now();
+    player.set_rate(1.0);
+    wait_for([] { return frames.load() >= 20; });
+    const auto normal_rate_time = std::chrono::steady_clock::now() - normal_rate_start;
+    require(normal_rate_time >= 1100ms && normal_rate_time <= 1500ms,
+            "return to normal cadence without jumping media position");
+    player.stop();
     std::remove("test-hls-fixture.avi");
     std::remove("test-hls-fixture.ts");
     SDL_Quit();
